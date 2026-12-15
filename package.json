@@ -1,0 +1,10 @@
+{
+  "name": "genshin-prefarm",
+  "private": true,
+  "type": "module",
+  "description": "Static site; no build step. package.json exists only to run the unit tests.",
+  "scripts": {
+    "test": "node --test \"tests/*.test.js\"",
+    "test:tz": "node tests/run-all-timezones.js"
+  }
+}
