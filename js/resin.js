@@ -1,6 +1,5 @@
 // Original Resin, Condensed Resin and Trounce Domains.
 
-import { fmtNum } from "./format.js";
 import { DAY_MS, addMs } from "./time.js";
 
 export const MIN_PER_RESIN = 8;
@@ -24,64 +23,77 @@ export function weeklyBossCost(runs) {
   );
 }
 
-// When your storage runs out of room, under three increasingly realistic
-// assumptions. Headroom is everything you can still bank — the empty part
-// of the resin bar plus every unused Condensed slot — and it fills at
-// regen minus whatever you spend, so spending pushes the ceiling further
-// away rather than bringing it closer.
-export function resinPlan(current, condensed, daily, trounceRuns, now) {
-  const headroom =
-    RESIN_CAP - current + (MAX_CONDENSED - condensed) * RESIN_PER_CONDENSED;
-  const trouncePerDay = weeklyBossCost(trounceRuns) / 7;
-  const stages = [
-    { key: "hoard", label: "hoarding", rate: RESIN_PER_DAY },
-    {
-      key: "daily",
-      label: `${fmtNum(daily)}/day`,
-      rate: RESIN_PER_DAY - daily,
-    },
-    {
-      key: "trounce",
-      label: `${trounceRuns}× trounce`,
-      rate: RESIN_PER_DAY - daily - trouncePerDay,
-    },
-  ];
-  for (const stage of stages) {
-    stage.spend = RESIN_PER_DAY - stage.rate;
-    stage.days = stage.rate > 0 ? headroom / stage.rate : Infinity;
-    stage.at = stage.rate > 0 ? addMs(now, stage.days * DAY_MS) : null;
-  }
-  return { headroom, slots: MAX_CONDENSED - condensed, stages };
+// Everything you can hold: the 200 bar plus five Condensed at 60 each.
+export const STORAGE_CAP = RESIN_CAP + MAX_CONDENSED * RESIN_PER_CONDENSED; // 500
+
+function clampStock(n) {
+  return Math.min(STORAGE_CAP, Math.max(0, n));
 }
 
-// The pile you're actually building: regen minus everything you spend,
-// accumulated. Expressed as a fraction of total headroom, so it reaches
-// the top exactly where the bar ends — that's the same moment.
-export function savingsCurve(plan, current, now) {
-  const realistic = plan.stages[plan.stages.length - 1];
-  if (!(realistic.rate > 0) || plan.headroom <= 0) return null;
+// Resin held over time at a steady net rate (resin per day): it climbs or
+// falls in a straight line until it hits full or empty, then stays there.
+// Past full, regen is thrown away; `wasted` is how much by `goal`.
+export function stockLine(start, rate, now, goal) {
+  const days = (goal - now) / DAY_MS;
+  const unclamped = start + rate * days;
+  let fullAt = null;
+  let emptyAt = null;
+  if (rate > 0) {
+    fullAt = addMs(now, (Math.max(0, STORAGE_CAP - start) / rate) * DAY_MS);
+  } else if (rate < 0) {
+    emptyAt = addMs(now, (Math.max(0, start) / -rate) * DAY_MS);
+  }
+  return {
+    rate,
+    fullAt,
+    emptyAt,
+    atGoal: clampStock(unclamped),
+    wasted: Math.max(0, unclamped - STORAGE_CAP),
+    at: (date) => clampStock(start + rate * ((date - now) / DAY_MS)),
+  };
+}
 
-  const kept = (date) =>
-    Math.min(
-      plan.headroom,
-      Math.max(0, ((date - now) / DAY_MS) * realistic.rate),
-    );
+// Where your resin stands between now and the goal. Trounce is a weekly
+// cost, so it's spread over the week like the daily spend; the plan line
+// is what you'll actually hold, and the hoard line is what holding back
+// every point would give, for comparison.
+export function resinOutlook(inputs, now, goal) {
+  const { current, condensed, daily, trounceRuns } = inputs;
+  const start = current + condensed * RESIN_PER_CONDENSED;
+  const spend = daily + weeklyBossCost(trounceRuns) / 7;
+  const plan = stockLine(start, RESIN_PER_DAY - spend, now, goal);
+  const hoard = stockLine(start, RESIN_PER_DAY, now, goal);
 
   // The 200 in the bar fills before any of it can become Condensed, and
-  // then one per 60 after that — the same reckoning as the readout.
-  const condensed = [];
-  for (let n = 1; n <= plan.slots; n += 1) {
-    const need = RESIN_CAP - current + (n - 1) * RESIN_PER_CONDENSED;
-    condensed.push({
-      n,
-      at: addMs(now, (need / realistic.rate) * DAY_MS),
-    });
+  // each free slot then takes 60 more.
+  const crafts = [];
+  if (plan.rate > 0) {
+    for (let n = 1; n <= MAX_CONDENSED - condensed; n += 1) {
+      const level = RESIN_CAP + (condensed + n - 1) * RESIN_PER_CONDENSED;
+      if (level < start) continue;
+      crafts.push({
+        n,
+        level,
+        at: addMs(now, ((level - start) / plan.rate) * DAY_MS),
+      });
+    }
   }
 
+  // The least you can spend a day and still not be full before the goal.
+  const days = (goal - now) / DAY_MS;
+  const spendToAvoidWaste =
+    plan.wasted > 0 && days > 0
+      ? RESIN_PER_DAY - (STORAGE_CAP - start) / days
+      : null;
+
   return {
-    at: (date) => kept(date) / plan.headroom,
-    say: (date) =>
-      `Banked by then: ${fmtNum(kept(date))} of ${fmtNum(plan.headroom)}.`,
-    condensed,
+    start,
+    spend,
+    plan,
+    hoard,
+    crafts,
+    spendToAvoidWaste,
+    extraSpend:
+      spendToAvoidWaste === null ? 0 : Math.max(0, spendToAvoidWaste - spend),
   };
 }
