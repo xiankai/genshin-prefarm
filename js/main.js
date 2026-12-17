@@ -1,94 +1,56 @@
-const MIN_PER_RESIN = 8;
-const RESIN_CAP = 200;
-const RESIN_PER_CONDENSED = 60;
-const MAX_CONDENSED = 5;
-const RESIN_PER_DAY = 1440 / MIN_PER_RESIN; // 180
+// The page: reads the inputs, draws the charts and readouts, and keeps
+// them live. All the game maths lives in the modules imported here.
 
-// Trounce Domains are discounted for the first three clears each week.
-const WEEKLY_BOSS_RESIN = 30;
-const WEEKLY_BOSS_RESIN_FULL = 60;
-const WEEKLY_BOSS_DISCOUNTED = 3;
-const DAILY_SPEND_DEFAULT = 120;
-const WEEKLY_RUNS_DEFAULT = 3;
-
-// Companionship EXP is what actually raises a character's Friendship
-// Level: 5/hr at 12,000 Adeptal Energy, capped at 500 at Trust Rank 10.
-const COMPANION_CAP = 500;
-const COMPANION_RATE_DEFAULT = 5;
-
-// Elemental gems, cheapest tier first. Three of one fuse into one of the
-// next, so every gem is worth some number of Slivers — and that number is
-// also what converting it off-element costs in Dust of Azoth.
-const GEM_TIERS = [
-  { key: "slivers", value: 1, one: "Sliver", many: "Slivers" },
-  { key: "fragments", value: 3, one: "Fragment", many: "Fragments" },
-  { key: "chunks", value: 9, one: "Chunk", many: "Chunks" },
-  { key: "gemstones", value: 27, one: "Gemstone", many: "Gemstones" },
-];
-// Spelling a value back out as gems, and the bench ladder itself, both run
-// from the top tier down.
-const GEM_TIERS_DESC = [...GEM_TIERS].reverse();
-const ASCENSION_COST = {
-  slivers: 1,
-  fragments: 9,
-  chunks: 9,
-  gemstones: 6,
-};
-const ASCENSION_SLIVERS = 271; // 1 + 9×3 + 9×9 + 6×27
-// What a new character hands you for free before you farm anything.
-const TRIAL_BONUS_SLIVERS = 3; // 1 Fragment, from the trial run
-const QUEST_BONUS_SLIVERS = 9; // 3 Fragments, from their story quest
-const DUST_PER_PACK = 10;
-const STARDUST_PER_PACK = 5;
-const BOSS_SLIVERS_PER_RUN = 8.5; // one 40-resin boss, averaged
-
-const SERVERS = {
-  asia: { label: "Asia", offset: 8 },
-  europe: { label: "Europe", offset: 1 },
-  america: { label: "America", offset: -5 },
-};
-
-// Anchor: Luna I version Phase 1 start, server-local date. Every Genshin
-// version since 3.3 has been a 42-day cycle starting on a Wednesday.
-const VERSION_ANCHOR_DATE = "2025-09-10";
-const VERSION_PERIOD_DAYS = 42;
-
-// Each event has one or more occurrences per 42-day version cycle.
-// offsetDays = days from Phase 1 start; hour = server-local unless utc.
-const EVENTS = {
-  banner: {
-    occurrences: [
-      { name: "Banner P1", offsetDays: 0, hour: 3, utc: true },
-      { name: "Banner P2", offsetDays: 20, hour: 18 },
-    ],
-  },
-  stygian: {
-    occurrences: [{ name: "Stygian", offsetDays: 7, hour: 10 }],
-  },
-};
-
-// Recurring ways to obtain Transient Resin (each restores 60 resin on use).
-//
-// Expiry belongs to the item, not the source: a copy dies seven days after
-// the Monday *following* the one you got it on. Every copy obtained in the
-// same week therefore expires at the same moment — that week's Monday plus
-// 14 days — no matter which day you claimed it.
-const TRANSIENT_RESIN = 60;
-const TRANSIENT_EXPIRY_DAYS = 14;
-
-// "To Temper Thyself and Journey Far" runs back-to-back 12-week cycles
-// that begin on a Monday: 2025-12-01, 2026-02-23, 2026-05-18 and
-// 2026-08-10 are all exactly 84 days apart.
-const EVENT_CYCLE_ANCHOR = "2025-12-01";
-const EVENT_CYCLE_WEEKS = 12;
-// Transient Resin comes from the Tempered in Practice box, which opens the
-// week after your eighth weekly training goal — so weeks 9-12 of the cycle.
-const EVENT_RESIN_WEEKS = [9, 12];
-// A weekly training goal needs five daily goals, so the box can't be
-// opened before the fifth day of the week — Friday.
-const EVENT_CLAIM_FROM_DAY = 5;
-// How far before today to keep drawing copies, for cadence.
-const CONTEXT_WEEKS = 2;
+import {
+  WEEKDAYS,
+  fmtDate,
+  fmtDateTime,
+  fmtDay,
+  fmtNum,
+  formatElapsed,
+  formatGap,
+} from "./format.js";
+import {
+  DAY_MS,
+  SERVERS,
+  addDaysLocal,
+  addMs,
+  detectClosestServer,
+  mondayOfWeek,
+  startOfDay,
+} from "./time.js";
+import { eventOccurrences, nextBanner, nextOccurrences } from "./calendar.js";
+import {
+  DAILY_SPEND_DEFAULT,
+  MAX_CONDENSED,
+  RESIN_CAP,
+  RESIN_PER_CONDENSED,
+  WEEKLY_RUNS_DEFAULT,
+  resinPlan,
+  savingsCurve,
+} from "./resin.js";
+import {
+  COMPANION_CAP,
+  COMPANION_RATE_DEFAULT,
+  companionPlan,
+} from "./companion.js";
+import {
+  CONTEXT_WEEKS,
+  TRANSIENT_RESIN,
+  TRANSIENT_SOURCES,
+  eventResinWindow,
+  transientOpportunities,
+} from "./transient.js";
+import {
+  ASCENSION_COST,
+  ASCENSION_SLIVERS,
+  DUST_PER_PACK,
+  GEM_TIERS,
+  GEM_TIERS_DESC,
+  asGems,
+  benchSteps,
+  gemPlan,
+} from "./gems.js";
 
 // One colour per week a copy comes from, cycled. Four is enough that
 // neighbours never repeat in a lane, whether a source packs into one lane
@@ -124,58 +86,6 @@ const DAILY_GRID_MAX_DAYS = 21;
 // How much of a bar row the blocks occupy, as a percentage of its height.
 // Matches the centred height the flat layout has always used.
 const BAR_BAND = 76;
-
-const MONTHS = [
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "May",
-  "Jun",
-  "Jul",
-  "Aug",
-  "Sep",
-  "Oct",
-  "Nov",
-  "Dec",
-];
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
-const TRANSIENT_SOURCES = [
-  {
-    key: "realm",
-    name: "Realm Depot",
-    short: "Realm Depot",
-    sub: "Serenitea Pot · Trust Rank 6 · 1,200 Realm Currency each",
-    meta: "+60 · 1/week",
-    verb: "Buy",
-    expiryDays: TRANSIENT_EXPIRY_DAYS,
-    maxAtOnce: 2,
-  },
-  {
-    key: "it",
-    name: "Imaginarium Theater",
-    short: "Theater",
-    sub: "Reward for 6 Stella · a new season opens on the 1st of each month",
-    meta: "+60 · 1/month",
-    verb: "Claim",
-    expiryDays: TRANSIENT_EXPIRY_DAYS,
-    maxAtOnce: 2,
-    monthly: true,
-  },
-  {
-    key: "event",
-    name: "Constellation Selector Event",
-    short: "Temper Thyself",
-    sub: '"To Temper Thyself and Journey Far" — needs eight weekly training goals done first',
-    meta: "+60 · 1/week",
-    verb: "Grab",
-    expiryDays: TRANSIENT_EXPIRY_DAYS,
-    maxAtOnce: 2,
-    activeWeeks: EVENT_RESIN_WEEKS,
-    claimFromDay: EVENT_CLAIM_FROM_DAY,
-  },
-];
 
 const COOKIE_SERVER = "gscServer";
 const COOKIE_INPUTS = "gscInputs";
@@ -230,10 +140,6 @@ const companionVerdict = document.getElementById("companion-verdict");
 
 // ---- small helpers ------------------------------------------------
 
-function pad(n) {
-  return String(n).padStart(2, "0");
-}
-
 function el(tag, cls) {
   const node = document.createElement(tag);
   if (cls) node.className = cls;
@@ -257,342 +163,8 @@ function paint(node, triple) {
   node.style.setProperty("--seg-soft", rgba(triple, SOFT_ALPHA));
 }
 
-function fmtDay(date) {
-  return `${date.getDate()} ${MONTHS[date.getMonth()]}`;
-}
-
-function fmtDate(date) {
-  return `${WEEKDAYS[date.getDay()]} ${fmtDay(date)}`;
-}
-
-function fmtTime(date) {
-  const hour = date.getHours();
-  return `${hour % 12 || 12}:${pad(date.getMinutes())}${hour < 12 ? "am" : "pm"}`;
-}
-
-function fmtDateTime(date) {
-  return `${fmtDate(date)}, ${fmtTime(date)}`;
-}
-
-function fmtNum(n) {
-  return Math.round(n).toLocaleString("en-US");
-}
-
-function formatElapsed(minutes) {
-  const total = Math.round(minutes);
-  if (total < 1) return "less than a minute";
-  const days = Math.floor(total / 1440);
-  const hours = Math.floor((total % 1440) / 60);
-  const mins = total % 60;
-  const parts = [];
-  if (days) parts.push(`${days}d`);
-  if (hours) parts.push(`${hours}h`);
-  // Minutes are noise once we're talking in days.
-  if (mins && !days) parts.push(`${mins}m`);
-  return parts.join(" ") || "less than a minute";
-}
-
-function formatGap(ms) {
-  return formatElapsed(Math.abs(ms) / 60000);
-}
-
-function startOfDay(date) {
-  const d = new Date(date.getTime());
-  d.setHours(0, 0, 0, 0);
-  return d;
-}
-
-function addDaysLocal(date, days) {
-  const d = new Date(date.getTime());
-  d.setDate(d.getDate() + days);
-  return d;
-}
-
-function addMs(date, ms) {
-  return new Date(date.getTime() + ms);
-}
-
-// Monday (local, midnight) of the week containing `date`.
-function mondayOfWeek(date) {
-  const d = startOfDay(date);
-  const day = d.getDay(); // 0=Sun … 6=Sat
-  d.setDate(d.getDate() - (day === 0 ? 6 : day - 1));
-  return d;
-}
-
 function readNumber(input, fallback) {
   return input.value === "" ? fallback : Number(input.value);
-}
-
-function tzSuffix(offset) {
-  const sign = offset >= 0 ? "+" : "-";
-  return `${sign}${pad(Math.abs(offset))}:00`;
-}
-
-function addDays(yyyyMmDd, days) {
-  const [y, m, d] = yyyyMmDd.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  dt.setUTCDate(dt.getUTCDate() + days);
-  return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
-}
-
-// ---- version events ------------------------------------------------
-
-// Every occurrence of an event falling in [from, to], in order. Versions
-// are a fixed 42-day cycle, so this is the anchor plus whole periods.
-function eventOccurrences(eventKey, server, from, to) {
-  const event = EVENTS[eventKey];
-  const tz = tzSuffix(SERVERS[server].offset);
-  const periodMs = VERSION_PERIOD_DAYS * 86400000;
-  const out = [];
-  for (const occ of event.occurrences) {
-    const firstYmd = addDays(VERSION_ANCHOR_DATE, occ.offsetDays);
-    const first = new Date(
-      `${firstYmd}T${pad(occ.hour)}:00:00${occ.utc ? "+00:00" : tz}`,
-    );
-    const startCycle = Math.max(
-      0,
-      Math.ceil((from.getTime() - first.getTime()) / periodMs),
-    );
-    for (let n = startCycle; ; n += 1) {
-      const date = addMs(first, n * periodMs);
-      if (date > to) break;
-      out.push({ key: eventKey, name: occ.name, date });
-    }
-  }
-  return out.sort((a, b) => a.date - b.date);
-}
-
-// The soonest occurrence of each named occurrence, so the chart can
-// guarantee every marker line appears at least once.
-function nextOccurrences(server, now) {
-  const horizon = addMs(now, 2 * VERSION_PERIOD_DAYS * 86400000);
-  const out = [];
-  for (const key of Object.keys(EVENTS)) {
-    const all = eventOccurrences(key, server, now, horizon);
-    for (const occ of EVENTS[key].occurrences) {
-      const found = all.find((o) => o.name === occ.name);
-      if (found) out.push(found);
-    }
-  }
-  return out;
-}
-
-function nextBanner(server, now) {
-  return eventOccurrences(
-    "banner",
-    server,
-    now,
-    addMs(now, 2 * VERSION_PERIOD_DAYS * 86400000),
-  )[0];
-}
-
-function detectClosestServer() {
-  const browserOffsetHr = -new Date().getTimezoneOffset() / 60;
-  let closest = "asia";
-  let minDiff = Infinity;
-  for (const [key, value] of Object.entries(SERVERS)) {
-    const diff = Math.abs(value.offset - browserOffsetHr);
-    if (diff < minDiff) {
-      minDiff = diff;
-      closest = key;
-    }
-  }
-  return closest;
-}
-
-// ---- resin & companionship maths -----------------------------------
-
-function weeklyBossCost(runs) {
-  const discounted = Math.min(runs, WEEKLY_BOSS_DISCOUNTED);
-  return (
-    discounted * WEEKLY_BOSS_RESIN +
-    (runs - discounted) * WEEKLY_BOSS_RESIN_FULL
-  );
-}
-
-// When your storage runs out of room, under three increasingly realistic
-// assumptions. Headroom is everything you can still bank — the empty part
-// of the resin bar plus every unused Condensed slot — and it fills at
-// regen minus whatever you spend, so spending pushes the ceiling further
-// away rather than bringing it closer.
-function resinPlan(current, condensed, daily, trounceRuns, now) {
-  const headroom =
-    RESIN_CAP - current + (MAX_CONDENSED - condensed) * RESIN_PER_CONDENSED;
-  const trouncePerDay = weeklyBossCost(trounceRuns) / 7;
-  const stages = [
-    { key: "hoard", label: "hoarding", rate: RESIN_PER_DAY },
-    {
-      key: "daily",
-      label: `${fmtNum(daily)}/day`,
-      rate: RESIN_PER_DAY - daily,
-    },
-    {
-      key: "trounce",
-      label: `${trounceRuns}× trounce`,
-      rate: RESIN_PER_DAY - daily - trouncePerDay,
-    },
-  ];
-  for (const stage of stages) {
-    stage.spend = RESIN_PER_DAY - stage.rate;
-    stage.days = stage.rate > 0 ? headroom / stage.rate : Infinity;
-    stage.at = stage.rate > 0 ? addMs(now, stage.days * 86400000) : null;
-  }
-  return { headroom, slots: MAX_CONDENSED - condensed, stages };
-}
-
-// Tubby pays out on each hour mark, so what matters is how many marks you
-// cross rather than how many whole hours elapse.
-function companionPlan(current, rate, now) {
-  if (current >= COMPANION_CAP) return { already: true, at: now };
-  if (rate <= 0) return { at: null };
-  const payouts = Math.ceil((COMPANION_CAP - current) / rate);
-  const firstTick = new Date(now.getTime());
-  firstTick.setMinutes(0, 0, 0);
-  firstTick.setHours(firstTick.getHours() + 1);
-  return {
-    payouts,
-    at: addMs(firstTick, (payouts - 1) * 3600000),
-  };
-}
-
-// ---- Transient Resin -------------------------------------------------
-
-// Imaginarium Theater runs one season per calendar month, opening on the
-// 1st. Claiming earlier than you need to only shortens the copy's life —
-// so for each month take the earliest week that still survives to the
-// reference date, falling back to the last week of the month when none do.
-function monthlyClaimMondays(target, now, expiryDays, until) {
-  const from = addDaysLocal(mondayOfWeek(now), -CONTEXT_WEEKS * 7);
-  const lastMonday = mondayOfWeek(until);
-  const out = [];
-
-  let month = new Date(from.getFullYear(), from.getMonth(), 1);
-  const lastMonth = new Date(
-    lastMonday.getFullYear(),
-    lastMonday.getMonth(),
-    1,
-  );
-  while (month <= lastMonth) {
-    const monthEnd = new Date(month.getFullYear(), month.getMonth() + 1, 0);
-    // Weeks in which the clear could happen, i.e. those overlapping the month.
-    const weeks = [];
-    for (
-      let week = mondayOfWeek(month);
-      week <= monthEnd;
-      week = addDaysLocal(week, 7)
-    ) {
-      if (addDaysLocal(week, 6) >= month) weeks.push(week);
-    }
-    const pick =
-      weeks.find((week) => addDaysLocal(week, expiryDays) > target) ||
-      weeks[weeks.length - 1];
-    // Deliberately not de-duplicated: the week straddling a month boundary
-    // can host two different seasons' clears, which is how you end up
-    // holding two of these at once.
-    if (pick && pick >= from && pick <= lastMonday) out.push(pick);
-    month = new Date(month.getFullYear(), month.getMonth() + 1, 1);
-  }
-  return out;
-}
-
-// Which week of the constellation event's 12-week cycle a Monday falls in,
-// 1-based. Cycles run continuously, so this is pure modular arithmetic.
-function eventCycleWeek(monday) {
-  const anchor = mondayOfWeek(new Date(`${EVENT_CYCLE_ANCHOR}T00:00:00`));
-  const weeks = Math.round(
-    (monday.getTime() - anchor.getTime()) / (7 * 86400000),
-  );
-  return (
-    (((weeks % EVENT_CYCLE_WEEKS) + EVENT_CYCLE_WEEKS) % EVENT_CYCLE_WEEKS) + 1
-  );
-}
-
-function isEventResinWeek(monday, activeWeeks) {
-  const week = eventCycleWeek(monday);
-  return week >= activeWeeks[0] && week <= activeWeeks[1];
-}
-
-// The stretch of resin-paying weeks that hasn't finished yet, so the
-// legend can say when the event is actually worth checking.
-function eventResinWindow(from, activeWeeks) {
-  const anchor = mondayOfWeek(new Date(`${EVENT_CYCLE_ANCHOR}T00:00:00`));
-  const [first, last] = activeWeeks;
-  const length = last - first + 1;
-  for (let cycle = 0; cycle < 200; cycle += 1) {
-    const start = addDaysLocal(
-      anchor,
-      (first - 1 + cycle * EVENT_CYCLE_WEEKS) * 7,
-    );
-    const endExclusive = addDaysLocal(start, length * 7);
-    if (endExclusive > from) {
-      return { start, end: addDaysLocal(endExclusive, -1) };
-    }
-  }
-  return null;
-}
-
-// Every chance to grab a copy of this source across the charted range,
-// with the validity window each one would give you. `keep` marks the
-// copies still valid at `target` — the next banner — which are the only
-// ones worth hoarding.
-function transientOpportunities(source, target, now, until) {
-  const weekMs = 7 * 86400000;
-  // Some sources can't be redeemed until partway through their week.
-  const claimOffset = (source.claimFromDay || 1) - 1;
-  const thisMonday = mondayOfWeek(now);
-  const mondays = [];
-
-  if (source.monthly) {
-    mondays.push(...monthlyClaimMondays(target, now, source.expiryDays, until));
-  } else {
-    const inPlay = (monday) =>
-      !source.activeWeeks || isEventResinWeek(monday, source.activeWeeks);
-    const from = addDaysLocal(thisMonday, -CONTEXT_WEEKS * 7);
-    const lastMonday = mondayOfWeek(until);
-    for (
-      let monday = from;
-      monday <= lastMonday;
-      monday = addDaysLocal(monday, 7)
-    ) {
-      if (inPlay(monday)) mondays.push(monday);
-    }
-  }
-
-  const ops = mondays
-    .map((monday) => {
-      const available = addDaysLocal(monday, claimOffset);
-      return {
-        monday,
-        available,
-        // Weeks out from this one. Keyed to the calendar rather than to
-        // this source's list, so copies from the same week match in colour.
-        period: Math.round((monday.getTime() - thisMonday.getTime()) / weekMs),
-        alreadyHeld: available < now,
-        // Everything claimed in a week shares one deadline, so the week's
-        // Monday is the honest basis for the expiry.
-        expiry: addDaysLocal(monday, source.expiryDays),
-        isThisWeek: monday.getTime() === thisMonday.getTime(),
-        keep: false,
-      };
-    })
-    // Kept rather than dropped: a copy that's already dead, or that can't
-    // be redeemed until after the banner, is drawn faded for context.
-    .map((op) => ({
-      ...op,
-      context:
-        op.expiry <= now ? "gone" : op.available > target ? "later" : null,
-    }));
-
-  // Of the windows that reach the banner, only the last few can be held at
-  // the same time — take the latest ones. Strictly greater: a copy expiring
-  // at the very moment of the banner is already gone by then.
-  for (const op of ops
-    .filter((o) => !o.context && o.expiry > target)
-    .slice(-source.maxAtOnce)) {
-    op.keep = true;
-  }
-  return ops;
 }
 
 // ---- timeline scaffolding -------------------------------------------
@@ -633,7 +205,7 @@ function buildTimeline(host, range, events, now) {
   // Zoomed in there is room for every day, and the Mondays stay darker so
   // the weekly cadence is still what you read first. Labels thin out until
   // they stop running into each other.
-  const spanDays = span / 86400000;
+  const spanDays = span / DAY_MS;
   const tickDays = spanDays <= DAILY_GRID_MAX_DAYS ? 1 : 7;
   const pxPerTick = (tickDays / spanDays) * trackPx;
   const labelEvery = Math.max(1, Math.ceil(46 / pxPerTick));
@@ -844,38 +416,6 @@ function eachDay(span, draw) {
   });
 }
 
-// The pile you're actually building: regen minus everything you spend,
-// accumulated. Expressed as a fraction of total headroom, so it reaches
-// the top exactly where the bar ends — that's the same moment.
-function savingsCurve(plan, current, now) {
-  const realistic = plan.stages[plan.stages.length - 1];
-  if (!(realistic.rate > 0) || plan.headroom <= 0) return null;
-
-  const kept = (date) =>
-    Math.min(
-      plan.headroom,
-      Math.max(0, ((date - now) / 86400000) * realistic.rate),
-    );
-
-  // The 200 in the bar fills before any of it can become Condensed, and
-  // then one per 60 after that — the same reckoning as the readout.
-  const condensed = [];
-  for (let n = 1; n <= plan.slots; n += 1) {
-    const need = RESIN_CAP - current + (n - 1) * RESIN_PER_CONDENSED;
-    condensed.push({
-      n,
-      at: addMs(now, (need / realistic.rate) * 86400000),
-    });
-  }
-
-  return {
-    at: (date) => kept(date) / plan.headroom,
-    say: (date) =>
-      `Banked by then: ${fmtNum(kept(date))} of ${fmtNum(plan.headroom)}.`,
-    condensed,
-  };
-}
-
 // ---- charts ----------------------------------------------------------
 
 function renderResinChart(state) {
@@ -962,7 +502,13 @@ function renderResinChart(state) {
   // zooming in never changes what the readout says you'll have banked.
   const groups = TRANSIENT_SOURCES.map((source) => ({
     source,
-    ops: transientOpportunities(source, banner.date, now, state.dataEnd),
+    ops: transientOpportunities(
+      source,
+      banner.date,
+      now,
+      state.dataEnd,
+      state.server,
+    ),
   }));
 
   let totalKeep = 0;
@@ -1120,7 +666,7 @@ function renderResinReadout(state, groups, totalKeep) {
     if (slots > 0 && realistic.rate > 0) {
       const first = addMs(
         now,
-        ((RESIN_CAP - state.current) / realistic.rate) * 86400000,
+        ((RESIN_CAP - state.current) / realistic.rate) * DAY_MS,
       );
       const every = (RESIN_PER_CONDENSED / realistic.rate) * 1440;
       readoutRow(
@@ -1156,10 +702,10 @@ function renderResinReadout(state, groups, totalKeep) {
     resinVerdict.textContent = `You reach ${banner.name} on ${fmtDate(banner.date)} with ${formatGap(realistic.at - banner.date)} of headroom still to go. Nothing wasted.`;
   }
 
-  renderResinLegend(groups, banner, now, plan);
+  renderResinLegend(groups, banner, now, plan, state.server);
 }
 
-function renderResinLegend(groups, banner, now, plan) {
+function renderResinLegend(groups, banner, now, plan, server) {
   for (const { source, ops } of groups) {
     const keepCount = ops.filter((op) => op.keep).length;
     const entry = el("div", "leg-src");
@@ -1193,7 +739,7 @@ function renderResinLegend(groups, banner, now, plan) {
     if (source.activeWeeks) {
       // Say when the source actually pays out, so a source contributing
       // nothing reads as "not yet" rather than as a mistake.
-      const window = eventResinWindow(now, source.activeWeeks);
+      const window = eventResinWindow(now, source.activeWeeks, server);
       if (window) {
         const days = source.claimFromDay
           ? `, ${WEEKDAYS[source.claimFromDay % 7]}–${WEEKDAYS[0]} only`
@@ -1429,7 +975,7 @@ let panDays = 0;
 function viewWindow(fit, now) {
   if (!viewDays) return { ...fit, minPan: 0, maxPan: 0 };
   const base = startOfDay(now);
-  const span = Math.round((fit.end - base) / 86400000);
+  const span = Math.round((fit.end - base) / DAY_MS);
   const minPan = -CONTEXT_WEEKS * 7;
   const maxPan = Math.max(0, span - viewDays);
   panDays = Math.min(maxPan, Math.max(minPan, panDays));
@@ -1453,25 +999,6 @@ function syncViewButtons(range) {
 
 // ---- gems ------------------------------------------------------------
 
-function poolValue(pool) {
-  return GEM_TIERS.reduce(
-    (sum, tier) => sum + (pool[tier.key] || 0) * tier.value,
-    0,
-  );
-}
-
-// A value in Slivers, spelled back out as the largest gems it makes. 271
-// reads as "10 Gemstones and a Sliver" far better than as a number.
-function asGems(slivers) {
-  let left = slivers;
-  const out = {};
-  for (const tier of GEM_TIERS_DESC) {
-    out[tier.key] = Math.floor(left / tier.value);
-    left -= out[tier.key] * tier.value;
-  }
-  return out;
-}
-
 function gemList(counts) {
   return GEM_TIERS_DESC.filter((tier) => counts[tier.key])
     .map((tier) => {
@@ -1479,54 +1006,6 @@ function gemList(counts) {
       return `${fmtNum(n)} ${n === 1 ? tier.one : tier.many}`;
     })
     .join(" · ");
-}
-
-// The bench only fuses upward, so the ladder is read from the bottom: each
-// step has to produce the gems you want at that tier *plus* the ones the
-// step above eats. Tiers nothing passes through are left out.
-function benchSteps(slivers) {
-  const want = asGems(slivers);
-  const steps = [];
-  let feeds = 0;
-  for (const tier of GEM_TIERS_DESC) {
-    const total = want[tier.key] + feeds;
-    if (total) steps.unshift({ tier, total });
-    feeds = total * 3;
-  }
-  return steps;
-}
-
-function gemPlan(target, off, dust, bonuses) {
-  const bonus =
-    (bonuses.trial ? TRIAL_BONUS_SLIVERS : 0) +
-    (bonuses.quest ? QUEST_BONUS_SLIVERS : 0);
-  const required = Math.max(0, ASCENSION_SLIVERS - bonus);
-  const owned = poolValue(target);
-  const offElement = poolValue(off);
-  const deficit = Math.max(0, required - owned);
-
-  // Conversion costs 1 Dust per Sliver of value whichever tier you convert
-  // at — 3 Slivers cost the same 3 Dust as the 1 Fragment they fuse into —
-  // so the gap in Slivers *is* the Dust bill.
-  const dustShort = Math.max(0, deficit - dust);
-  const packs = Math.ceil(dustShort / DUST_PER_PACK);
-  const farmDeficit = Math.max(0, deficit - offElement);
-
-  return {
-    bonus,
-    required,
-    owned,
-    offElement,
-    deficit,
-    dust,
-    dustRequired: deficit,
-    dustShort,
-    packs,
-    stardust: packs * STARDUST_PER_PACK,
-    farmDeficit,
-    bossRuns: Math.ceil(farmDeficit / BOSS_SLIVERS_PER_RUN),
-    complete: farmDeficit === 0,
-  };
 }
 
 function renderGems(plan) {
@@ -1701,10 +1180,7 @@ function calculate() {
     [!Number.isFinite(daily) || daily < 0, "Daily spend must be 0 or more."],
     [!Number.isFinite(runs) || runs < 0, "Weekly runs must be 0 or more."],
   ].find(([broken]) => broken);
-  if (bad) {
-    fail(errorEl, bad[1]);
-    return;
-  }
+  if (bad) fail(errorEl, bad[1]);
 
   const companionBad = [
     [
@@ -1718,13 +1194,15 @@ function calculate() {
       "Rate must be 0 or more.",
     ],
   ].find(([broken]) => broken);
-  if (companionBad) {
-    fail(companionError, companionBad[1]);
-    return;
-  }
+  if (companionBad) fail(companionError, companionBad[1]);
 
-  const plan = resinPlan(current, condensed, daily, runs, now);
-  const companion = companionPlan(companionCurrent, companionRate, now);
+  // Each calculator stands alone: a bad value in one clears that one and
+  // leaves the other drawing, since its error sits on a tab you may not
+  // be looking at.
+  const plan = bad ? null : resinPlan(current, condensed, daily, runs, now);
+  const companion = companionBad
+    ? null
+    : companionPlan(companionCurrent, companionRate, now);
   const banner = nextBanner(server, now);
 
   // The range has to cover every marker line at least once, plus whatever
@@ -1734,10 +1212,10 @@ function calculate() {
   for (const occ of nextOccurrences(server, now)) {
     if (occ.date > end) end = occ.date;
   }
-  for (const stage of plan.stages) {
+  for (const stage of plan ? plan.stages : []) {
     if (stage.at && stage.at > end) end = stage.at;
   }
-  if (companion.at && companion.at > end) end = companion.at;
+  if (companion && companion.at && companion.at > end) end = companion.at;
   const ceiling = addDaysLocal(now, MAX_HORIZON_DAYS);
   if (end > ceiling) end = ceiling;
 
@@ -1765,8 +1243,16 @@ function calculate() {
     companion,
     banner,
   };
-  renderResinChart(state);
-  renderCompanionChart(state);
+  if (plan) renderResinChart(state);
+  else clearOutputs(resinTl, resinReadout, resinVerdict, resinLegend);
+  if (companion) renderCompanionChart(state);
+  else clearOutputs(companionTl, companionReadout, companionVerdict);
+}
+
+// A stale chart beside an error would read as the answer for the bad
+// value, so an invalid calculator shows nothing but its error.
+function clearOutputs(...nodes) {
+  for (const node of nodes) node.innerHTML = "";
 }
 
 try {
