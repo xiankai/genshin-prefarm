@@ -114,8 +114,9 @@
         aria-labelledby="tab-resin"
       >
         <div class="card">
-          <h2 class="section-title">Your stockpile</h2>
-          <div class="fields">
+          <!-- Server and goal set the clock both timelines are measured
+               against, so they sit together above the stockpile. -->
+          <div class="fields goal-row">
             <div class="field">
               <label for="server-select">Server region</label>
               <select id="server-select">
@@ -124,6 +125,19 @@
                 <option value="america">America (UTC-5)</option>
               </select>
             </div>
+            <div class="field field-wide">
+              <label for="goal-select">Saving for</label>
+              <!-- Options are built from the banner calendar on load. -->
+              <select id="goal-select"></select>
+            </div>
+            <div class="field" id="goal-date-field" hidden>
+              <label for="goal-date">Goal date</label>
+              <input type="date" id="goal-date" />
+            </div>
+          </div>
+          <div class="hint" id="goal-hint" hidden></div>
+          <h2 class="section-title">Your stockpile</h2>
+          <div class="fields">
             <div class="field">
               <label for="current-resin"><img class="item-icon" src="icons/original-resin.png" alt="" />Current resin (0–200)</label>
               <input

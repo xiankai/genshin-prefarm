@@ -85,6 +85,7 @@ label {
   margin-bottom: 0.4rem;
 }
 input[type="number"],
+input[type="date"],
 select {
   width: 100%;
   padding: 0.6rem 0.75rem;
@@ -132,6 +133,26 @@ option {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
+}
+/* display: flex would otherwise beat the hidden attribute. */
+.field[hidden] {
+  display: none;
+}
+/* Banner names and dates run long, so the goal picker takes two columns
+   wherever there are two to take. */
+.field-wide {
+  grid-column: span 2;
+}
+@media (max-width: 400px) {
+  .field-wide {
+    grid-column: auto;
+  }
+}
+.goal-row {
+  margin-bottom: 0.4rem;
+}
+.goal-row + .hint {
+  margin-bottom: 1rem;
 }
 /* Eight gem counts, each one or two digits: they pack tighter than the
    rest so a phone gets two to a row instead of eight rows. */
@@ -363,6 +384,9 @@ label:has(.item-icon),
 .tl-pill.now {
   background: var(--muted);
 }
+.tl-pill.goal {
+  background: var(--keep-text);
+}
 .tl-dates .tl-track {
   height: 0.95rem;
 }
@@ -411,6 +435,9 @@ label:has(.item-icon),
 }
 .tl-line.now {
   border-left: 2px dotted var(--muted);
+}
+.tl-line.goal {
+  border-left: 3px solid var(--keep-text);
 }
 
 /* The headline bar: one row, split into the stretch you'd reach by pure
@@ -595,6 +622,9 @@ label:has(.item-icon),
   border: 0;
   border-radius: 0;
   border-left: 2px solid var(--accent-bright);
+}
+.leg-swatch.line.goal {
+  border-left: 3px solid var(--keep-text);
 }
 .leg-swatch.line.stygian {
   border-left: 2px dashed var(--danger);

@@ -9,6 +9,7 @@ import {
   fmtNum,
   formatElapsed,
   formatGap,
+  pad,
 } from "./format.js";
 import {
   DAY_MS,
@@ -19,7 +20,15 @@ import {
   mondayOfWeek,
   startOfDay,
 } from "./time.js";
-import { eventOccurrences, nextBanner, nextOccurrences } from "./calendar.js";
+import {
+  GOAL_DATE_MAX_DAYS,
+  bannerGoalKey,
+  eventOccurrences,
+  nextBanner,
+  nextOccurrences,
+  resolveGoal,
+  upcomingBanners,
+} from "./calendar.js";
 import {
   DAILY_SPEND_DEFAULT,
   MAX_CONDENSED,
@@ -91,6 +100,12 @@ const COOKIE_SERVER = "gscServer";
 const COOKIE_INPUTS = "gscInputs";
 
 const selectServer = document.getElementById("server-select");
+const selectGoal = document.getElementById("goal-select");
+const inputGoalDate = document.getElementById("goal-date");
+const goalDateField = document.getElementById("goal-date-field");
+const goalHint = document.getElementById("goal-hint");
+// The saved choice, held until the picker has options to select it among.
+let goalSelection = "next";
 const inputCurrent = document.getElementById("current-resin");
 const inputCurrentCondensed = document.getElementById("current-condensed");
 const inputDailySpend = document.getElementById("daily-spend");
@@ -254,8 +269,18 @@ function buildTimeline(host, range, events, now) {
   }
   for (const event of events) {
     if (!inRange(event.date)) continue;
-    addLine(event.date, event.key);
-    addPill(event.date, event.key, `${event.name} · ${fmtDay(event.date)}`);
+    // The goal keeps its own colour whether it's a banner or a date, so
+    // the line the whole chart is measured against is the one that stands
+    // out.
+    const cls = event.goal ? `${event.key} goal` : event.key;
+    addLine(event.date, cls);
+    addPill(
+      event.date,
+      cls,
+      event.goal && event.key !== "goal"
+        ? `Goal: ${event.name} · ${fmtDay(event.date)}`
+        : `${event.name} · ${fmtDay(event.date)}`,
+    );
   }
 
   return {
@@ -419,7 +444,7 @@ function eachDay(span, draw) {
 // ---- charts ----------------------------------------------------------
 
 function renderResinChart(state) {
-  const { range, events, now, plan, banner } = state;
+  const { range, events, now, plan, goal } = state;
   const chart = buildTimeline(resinTl, range, events, now);
 
   const track = chart.addRow("Resin", "tl-bar");
@@ -504,7 +529,7 @@ function renderResinChart(state) {
     source,
     ops: transientOpportunities(
       source,
-      banner.date,
+      goal.date,
       now,
       state.dataEnd,
       state.server,
@@ -561,12 +586,12 @@ function renderResinChart(state) {
           ? `${source.name} — in hand since ${fmtDate(op.available)}, expires ${fmtDate(op.expiry)}.`
           : `${source.name} — ${source.verb.toLowerCase()} ${grabbed}, expires ${fmtDate(op.expiry)}.`;
         const verdict = op.keep
-          ? `Still valid at ${banner.name} on ${fmtDate(banner.date)}.`
+          ? `Still valid at ${goal.name} on ${fmtDate(goal.date)}.`
           : op.context === "gone"
             ? "Already expired — shown for context."
             : op.context === "later"
-              ? `Next chance, but not claimable until after ${banner.name}.`
-              : `Gone before ${banner.name} — spend it, don't hoard it.`;
+              ? `Next chance, but not claimable until after ${goal.name}.`
+              : `Gone before ${goal.name} — spend it, don't hoard it.`;
         const title = `${how} ${verdict}`;
 
         // The claim window always closes when the week does; the copy then
@@ -626,7 +651,7 @@ function renderResinChart(state) {
 }
 
 function renderResinReadout(state, groups, totalKeep) {
-  const { plan, banner, now } = state;
+  const { plan, goal, now } = state;
   resinReadout.innerHTML = "";
   resinLegend.innerHTML = "";
 
@@ -681,7 +706,7 @@ function renderResinReadout(state, groups, totalKeep) {
 
   readoutRow(
     resinReadout,
-    `Transient Resin banked by ${banner.name}`,
+    `Transient Resin banked by ${goal.name}`,
     totalKeep
       ? `+${fmtNum(totalKeep * TRANSIENT_RESIN)} · ${totalKeep} ${totalKeep === 1 ? "copy" : "copies"}`
       : "nothing survives that long",
@@ -693,19 +718,19 @@ function renderResinReadout(state, groups, totalKeep) {
   // for is the entire point of the chart, so say it in words.
   const realistic = plan.stages[plan.stages.length - 1];
   if (plan.headroom <= 0) {
-    resinVerdict.textContent = `You're already full, ${formatGap(banner.date - now)} before ${banner.name}. Every minute of regen until then is thrown away — go spend.`;
+    resinVerdict.textContent = `You're already full, ${formatGap(goal.date - now)} before ${goal.name}. Every minute of regen until then is thrown away — go spend.`;
   } else if (realistic.at === null) {
-    resinVerdict.textContent = `At ${fmtNum(realistic.spend)} resin a day you spend faster than you regenerate, so nothing ever fills up. You'll arrive at ${banner.name} with room to spare, but you won't have banked much.`;
-  } else if (realistic.at < banner.date) {
-    resinVerdict.textContent = `You max out ${formatGap(banner.date - realistic.at)} before ${banner.name} on ${fmtDate(banner.date)} — that's how long you'd be wasting regen. Spend more, or find something to dump it into.`;
+    resinVerdict.textContent = `At ${fmtNum(realistic.spend)} resin a day you spend faster than you regenerate, so nothing ever fills up. You'll arrive at ${goal.name} with room to spare, but you won't have banked much.`;
+  } else if (realistic.at < goal.date) {
+    resinVerdict.textContent = `You max out ${formatGap(goal.date - realistic.at)} before ${goal.name} on ${fmtDate(goal.date)} — that's how long you'd be wasting regen. Spend more, or find something to dump it into.`;
   } else {
-    resinVerdict.textContent = `You reach ${banner.name} on ${fmtDate(banner.date)} with ${formatGap(realistic.at - banner.date)} of headroom still to go. Nothing wasted.`;
+    resinVerdict.textContent = `You reach ${goal.name} on ${fmtDate(goal.date)} with ${formatGap(realistic.at - goal.date)} of headroom still to go. Nothing wasted.`;
   }
 
-  renderResinLegend(groups, banner, now, plan, state.server);
+  renderResinLegend(groups, goal, now, plan, state.server);
 }
 
-function renderResinLegend(groups, banner, now, plan, server) {
+function renderResinLegend(groups, goal, now, plan, server) {
   for (const { source, ops } of groups) {
     const keepCount = ops.filter((op) => op.keep).length;
     const entry = el("div", "leg-src");
@@ -714,7 +739,7 @@ function renderResinLegend(groups, banner, now, plan, server) {
 
     // "Banks nothing" has several very different causes, and lumping them
     // together reads as "nothing to claim" when a copy may be sitting
-    // there right now that simply won't survive until the banner.
+    // there right now that simply won't survive until the goal.
     const live = ops.filter((op) => op.available <= now && op.expiry > now);
     const claimableNow = live[live.length - 1];
     // "Not yet" and "too late" are opposite problems and a source that
@@ -728,7 +753,7 @@ function renderResinLegend(groups, banner, now, plan, server) {
     } else if (ops.some((op) => !op.context)) {
       total.textContent = "every copy expires too early";
     } else if (notYet) {
-      total.textContent = `nothing until ${fmtDay(notYet.available)}, after ${banner.name}`;
+      total.textContent = `nothing until ${fmtDay(notYet.available)}, after ${goal.name}`;
     } else {
       total.textContent = "nothing to claim in time";
     }
@@ -755,7 +780,7 @@ function renderResinLegend(groups, banner, now, plan, server) {
   }
 
   const note = el("div", "leg-note");
-  note.textContent = `Transient Resin is stored as an item, so it doesn't count against your 200 cap — each copy banks +60 on top of the bar. Colour marks which week a copy comes from, so a change of colour in a lane is where one copy hands over to the next. Faded copies can't reach ${banner.name}.`;
+  note.textContent = `Transient Resin is stored as an item, so it doesn't count against your 200 cap — each copy banks +60 on top of the bar. Colour marks which week a copy comes from, so a change of colour in a lane is where one copy hands over to the next. Faded copies can't reach ${goal.name}.`;
   resinLegend.appendChild(note);
 
   // Nothing is written on the bars, so the key is what tells you which
@@ -789,6 +814,7 @@ function renderResinLegend(groups, banner, now, plan, server) {
   }
   for (const [cls, label] of [
     ["line condensed", "Condensed craftable"],
+    ["line goal", "Your goal"],
     ["line", "Banner"],
     ["line stygian", "Stygian Onslaught"],
   ]) {
@@ -800,7 +826,7 @@ function renderResinLegend(groups, banner, now, plan, server) {
 }
 
 function renderCompanionChart(state) {
-  const { range, events, now, companion, banner } = state;
+  const { range, events, now, companion, goal } = state;
   const chart = buildTimeline(companionTl, range, events, now);
   const track = chart.addRow("Comp. EXP", "tl-bar");
 
@@ -854,14 +880,14 @@ function renderCompanionChart(state) {
   }
 
   if (companion.already) {
-    companionVerdict.textContent = `You're capped ${formatGap(banner.date - now)} before ${banner.name} — everything the pot generates until then is lost.`;
+    companionVerdict.textContent = `You're capped ${formatGap(goal.date - now)} before ${goal.name} — everything the pot generates until then is lost.`;
   } else if (companion.at === null) {
     companionVerdict.textContent =
       "With no characters generating Companionship EXP there's nothing to bank. Put someone in the pot.";
-  } else if (companion.at < banner.date) {
-    companionVerdict.textContent = `Full ${formatGap(banner.date - companion.at)} before ${banner.name} on ${fmtDate(banner.date)} — you'll have the whole 500 ready, and you'll be overflowing for that long.`;
+  } else if (companion.at < goal.date) {
+    companionVerdict.textContent = `Full ${formatGap(goal.date - companion.at)} before ${goal.name} on ${fmtDate(goal.date)} — you'll have the whole 500 ready, and you'll be overflowing for that long.`;
   } else {
-    companionVerdict.textContent = `${banner.name} lands ${formatGap(companion.at - banner.date)} before you'd top out, so you'll arrive short of the full 500.`;
+    companionVerdict.textContent = `${capitalize(goal.name)} lands ${formatGap(companion.at - goal.date)} before you'd top out, so you'll arrive short of the full 500.`;
   }
 }
 
@@ -886,6 +912,7 @@ const PERSISTED = {
   runs: inputWeeklyRuns,
   companion: inputCompanion,
   companionRate: inputCompanionRate,
+  goalDate: inputGoalDate,
 };
 
 // The gem inputs are keyed by id: there are nine of them, and the ids
@@ -907,7 +934,7 @@ const PERSISTED_CHECKS = {
 const PERSISTED_NUMBERS = { ...PERSISTED, ...PERSISTED_GEMS };
 
 function saveInputs() {
-  const state = { tab: activeTab };
+  const state = { tab: activeTab, goal: selectGoal.value || goalSelection };
   for (const [key, input] of Object.entries(PERSISTED_NUMBERS)) {
     state[key] = input.value;
   }
@@ -939,6 +966,9 @@ function restoreInputs() {
   // the first edit rather than persisting. Validating here too would put
   // "what is a valid tab" in two places.
   if (typeof saved.tab === "string") activeTab = saved.tab;
+  // Likewise only remembered: the picker's options don't exist until the
+  // first calculate builds them. resolveGoal copes with anything stale.
+  if (typeof saved.goal === "string") goalSelection = saved.goal;
 }
 
 // ---- tabs ------------------------------------------------------------
@@ -1203,12 +1233,15 @@ function calculate() {
   const companion = companionBad
     ? null
     : companionPlan(companionCurrent, companionRate, now);
-  const banner = nextBanner(server, now);
+  const goal = updateGoal(server, now);
 
   // The range has to cover every marker line at least once, plus whatever
   // the bars need — but a bar that fills at a crawl would otherwise stretch
-  // the axis until nothing else on it is legible, so it gets clipped.
+  // the axis until nothing else on it is legible, so it gets clipped. The
+  // goal is the exception: the chart is measured against it, so it always
+  // stays in view.
   let end = addDaysLocal(now, MIN_HORIZON_DAYS);
+  if (goal.date > end) end = goal.date;
   for (const occ of nextOccurrences(server, now)) {
     if (occ.date > end) end = occ.date;
   }
@@ -1217,7 +1250,7 @@ function calculate() {
   }
   if (companion && companion.at && companion.at > end) end = companion.at;
   const ceiling = addDaysLocal(now, MAX_HORIZON_DAYS);
-  if (end > ceiling) end = ceiling;
+  if (end > ceiling) end = goal.date > ceiling ? goal.date : ceiling;
 
   const fit = {
     start: addDaysLocal(startOfDay(now), -PAD_DAYS_BEFORE),
@@ -1230,7 +1263,17 @@ function calculate() {
   const events = [
     ...eventOccurrences("banner", server, range.start, range.end),
     ...eventOccurrences("stygian", server, range.start, range.end),
-  ].sort((a, b) => a.date - b.date);
+  ].map((event) =>
+    goal.banner &&
+    event.key === "banner" &&
+    bannerGoalKey(event) === bannerGoalKey(goal.banner)
+      ? { ...event, goal: true }
+      : event,
+  );
+  if (goal.custom) {
+    events.push({ key: "goal", name: "Goal", date: goal.date, goal: true });
+  }
+  events.sort((a, b) => a.date - b.date);
 
   const state = {
     now,
@@ -1241,7 +1284,7 @@ function calculate() {
     events,
     plan,
     companion,
-    banner,
+    goal,
   };
   if (plan) renderResinChart(state);
   else clearOutputs(resinTl, resinReadout, resinVerdict, resinLegend);
@@ -1253,6 +1296,78 @@ function calculate() {
 // value, so an invalid calculator shows nothing but its error.
 function clearOutputs(...nodes) {
   for (const node of nodes) node.innerHTML = "";
+}
+
+// ---- goal ------------------------------------------------------------
+
+function localYmd(date) {
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+// The picker lists the next few banners by date, so it's rebuilt as they
+// pass or the server changes — but only when the list actually differs,
+// since rebuilding a <select> closes it under the user's pointer.
+function syncGoalOptions(server, now) {
+  const options = [
+    ["next", `Next banner (${fmtDayOfBanner(nextBanner(server, now))})`],
+    ...upcomingBanners(server, now).map((b) => [
+      bannerGoalKey(b),
+      fmtDayOfBanner(b),
+    ]),
+    ["date", "A date of my own…"],
+  ];
+  const signature = options.map(([value, label]) => value + label).join("|");
+  if (selectGoal.dataset.signature !== signature) {
+    const keep = selectGoal.value || goalSelection;
+    selectGoal.innerHTML = "";
+    for (const [value, label] of options) {
+      const option = el("option");
+      option.value = value;
+      option.textContent = label;
+      selectGoal.appendChild(option);
+    }
+    selectGoal.dataset.signature = signature;
+    selectGoal.value = keep;
+  }
+  if (!selectGoal.value) selectGoal.value = "next";
+  inputGoalDate.min = localYmd(addDaysLocal(now, 1));
+  inputGoalDate.max = localYmd(addDaysLocal(now, GOAL_DATE_MAX_DAYS));
+}
+
+function fmtDayOfBanner(banner) {
+  return `${banner.name} · ${fmtDate(banner.date)}`;
+}
+
+function goalHintText(goal, custom) {
+  if (goal.fallback === "past") {
+    return custom
+      ? "That date has already passed, so this is measured against the next banner."
+      : "That banner has already started, so this is measured against the next one.";
+  }
+  if (goal.fallback === "too-far") {
+    return "That date is more than a year away, so this is measured against the next banner.";
+  }
+  if (goal.fallback === "no-date") {
+    return "Pick a date — until then this is measured against the next banner.";
+  }
+  return goal.custom
+    ? `Measured to the daily reset on ${fmtDateTime(goal.date)}.`
+    : "";
+}
+
+function updateGoal(server, now) {
+  syncGoalOptions(server, now);
+  const custom = selectGoal.value === "date";
+  goalDateField.hidden = !custom;
+  const choice = custom ? `date:${inputGoalDate.value}` : selectGoal.value;
+  const goal = resolveGoal(choice, server, now);
+  goalHint.textContent = goalHintText(goal, custom);
+  goalHint.hidden = !goalHint.textContent;
+  return goal;
+}
+
+function capitalize(text) {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 try {
@@ -1291,6 +1406,12 @@ for (const [i, tab] of tabs.entries()) {
 
 selectServer.addEventListener("change", () => {
   setCookie(COOKIE_SERVER, selectServer.value);
+  calculate();
+});
+
+selectGoal.addEventListener("change", () => {
+  goalSelection = selectGoal.value;
+  saveInputs();
   calculate();
 });
 
