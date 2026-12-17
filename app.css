@@ -203,9 +203,65 @@ input[type="checkbox"] {
   color: var(--muted);
 }
 
-/* One calculator at a time. The strip is the timeline's zoom control a
-   size up — same segmented shape, same selected-state colours — so the
-   page only teaches the idea once. */
+/* Where you'll stand at the goal, one tile per calculator. */
+.summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: 0.6rem;
+  margin-bottom: 1rem;
+}
+.sum-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.65rem 0.8rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--border);
+  border-radius: 8px;
+  font: inherit;
+  color: var(--text);
+  text-align: left;
+}
+button.sum-tile {
+  cursor: pointer;
+}
+button.sum-tile:hover {
+  border-color: var(--accent);
+}
+button.sum-tile:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.sum-tile.good {
+  border-left-color: var(--keep-text);
+}
+.sum-tile.bad {
+  border-left-color: var(--danger);
+}
+.sum-label {
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.sum-value {
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--accent-bright);
+  font-variant-numeric: tabular-nums;
+}
+.sum-note {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.sum-tile.good .sum-note {
+  color: var(--keep-text);
+}
+.sum-tile.bad .sum-note {
+  color: var(--danger);
+}
 .tabs {
   display: flex;
   flex-wrap: wrap;
@@ -440,8 +496,7 @@ label:has(.item-icon),
   border-left: 3px solid var(--keep-text);
 }
 
-/* The headline bar: one row, split into the stretch you'd reach by pure
-   hoarding and the extra stretches each kind of spending buys you. */
+/* A single bar row: the Companionship EXP fill. */
 .tl-bar .tl-track {
   height: 1.9rem;
 }
@@ -465,40 +520,100 @@ label:has(.item-icon),
   background: var(--seg);
   color: var(--bg);
 }
-/* The same hue at a fraction of the strength, rather than another solid
-   colour: these stretches are earned by spending, so they shouldn't read
-   as banked resin at a glance. The full-strength border keeps each day
-   block's edge crisp against the one beside it. */
-.tl-seg.soft {
-  background-color: var(--seg-soft);
+/* Resin held over time. The SVG is stretched to the row, so strokes use
+   non-scaling widths and every label is HTML placed over it. */
+.tl-stock .tl-track {
+  height: 7.5rem;
 }
-.tl-seg.mid {
-  border-radius: 0;
+.stock-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
 }
-/* Placed by `vert`: top and height come from the pile, so the usual
-   centring has to get out of the way. */
-.tl-seg.vert {
-  transform: none;
-  min-height: 2px;
+.stock-ref {
+  stroke: var(--border);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
 }
-/* Where a Condensed becomes craftable. */
-.tl-cmark {
+/* The scale sits in the label gutter, out of the line's way; the row's
+   own name drops to the bottom to make room for it. */
+.stock-ref-label {
+  position: absolute;
+  right: 100%;
+  padding-right: 0.5rem;
+  transform: translateY(-50%);
+  font-size: 0.6rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.tl-stock .tl-label {
+  align-self: end;
+  padding-bottom: 0.2rem;
+}
+.stock-area {
+  fill: rgba(168, 104, 31, 0.22);
+}
+.stock-line {
+  fill: none;
+  stroke: rgb(168, 104, 31);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+}
+.stock-hoard {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+}
+.stock-waste {
+  fill: rgba(140, 32, 32, 0.28);
+}
+.stock-waste-label {
   position: absolute;
   top: 0;
-  bottom: 0;
-  border-left: 1px dashed var(--accent-bright);
+  height: 14%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.55rem;
+  font-weight: 600;
+  color: var(--danger);
+  white-space: nowrap;
+}
+.stock-dot {
+  position: absolute;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin: -0.25rem 0 0 -0.25rem;
+  border-radius: 50%;
   z-index: 3;
 }
-.tl-cmark span {
-  position: absolute;
-  top: -0.1rem;
-  left: 0.1rem;
-  font-size: 0.5rem;
-  font-weight: 600;
-  color: var(--accent-bright);
+.stock-dot.craft {
   background: var(--card);
-  padding: 0 0.1rem;
+  border: 1.5px solid var(--accent-bright);
+}
+.stock-dot.goal {
+  width: 0.65rem;
+  height: 0.65rem;
+  margin: -0.325rem 0 0 -0.325rem;
+  background: var(--keep-text);
+  border: 2px solid var(--card);
+}
+.stock-goal-label {
+  position: absolute;
+  transform: translate(0.45rem, -50%);
+  padding: 0 0.2rem;
   border-radius: 2px;
+  background: var(--card);
+  font-size: 0.6rem;
+  font-weight: 700;
+  color: var(--keep-text);
+  white-space: nowrap;
+  z-index: 3;
+}
+.stock-goal-label.flip {
+  transform: translate(-0.45rem, -50%);
 }
 .tl-seg.first {
   border-radius: 3px 0 0 3px;
@@ -629,8 +744,28 @@ label:has(.item-icon),
 .leg-swatch.line.stygian {
   border-left: 2px dashed var(--danger);
 }
-.leg-swatch.line.condensed {
-  border-left: 1px dashed var(--accent-bright);
+.leg-swatch.stock {
+  background: rgba(168, 104, 31, 0.22);
+  border: 0;
+  border-top: 2.5px solid rgb(168, 104, 31);
+  border-radius: 0;
+}
+.leg-swatch.stock-hoard {
+  height: 0;
+  border: 0;
+  border-radius: 0;
+  border-top: 1.5px dashed var(--muted);
+}
+.leg-swatch.stock-waste {
+  background: rgba(140, 32, 32, 0.28);
+  border: 0;
+}
+.leg-swatch.dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--card);
+  border: 1.5px solid var(--accent-bright);
 }
 
 /* The chart's caption: the dates the bar ends on, spelled out. */

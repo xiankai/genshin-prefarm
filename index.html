@@ -69,6 +69,14 @@
         next banner, and what's going in the bin while you wait for it.
       </p>
 
+      <!-- Filled in by the calculators: where you'll stand at your goal. -->
+      <section
+        class="summary"
+        id="summary"
+        aria-label="Summary"
+        aria-live="polite"
+      ></section>
+
       <div class="tabs" role="tablist" aria-label="Calculator">
         <button
           type="button"
@@ -210,16 +218,10 @@
         <div class="card" aria-live="polite" aria-atomic="true">
           <h2 class="section-title"><img class="item-icon" src="icons/original-resin.png" alt="" />Resin</h2>
           <p class="blurb">
-            The bar runs from now to the moment everything is full — 200 in the
-            bar and every Condensed slot used — which is when regen starts going
-            in the bin. One column per day, filled as far as you'll have banked
-            by the end of it — so the bar fills as the days pass and tops out
-            exactly when storage does. The colour says which assumption bought
-            that day: hoarding alone, then the extra days your spending buys
-            back. A dashed
-            <em>craft</em> tick marks where each Condensed becomes craftable.
-            Below it, every copy of Transient Resin you can still grab: solid
-            while it's claimable, hollow for the days it's yours before it
+            How much resin you'll hold — the 200 bar plus Condensed, up to 500
+            — from now to your goal, on your spending. Red is regen thrown away
+            once everything is full. Below it, the Transient Resin you can grab:
+            solid while it's claimable, hollow while it's yours before it
             expires.
           </p>
           <div class="tl-controls">

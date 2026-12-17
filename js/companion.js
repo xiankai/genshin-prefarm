@@ -21,3 +21,17 @@ export function companionPlan(current, rate, now) {
     at: addMs(firstTick, (payouts - 1) * HOUR_MS),
   };
 }
+
+// How much you'll be holding at `date`: one payout per hour mark crossed
+// after `now`, up to the cap.
+export function companionAt(current, rate, now, date) {
+  if (date <= now || rate <= 0) return Math.min(COMPANION_CAP, current);
+  const firstTick = new Date(now.getTime());
+  firstTick.setMinutes(0, 0, 0);
+  firstTick.setHours(firstTick.getHours() + 1);
+  const marks =
+    date < firstTick
+      ? 0
+      : Math.floor((date.getTime() - firstTick.getTime()) / HOUR_MS) + 1;
+  return Math.min(COMPANION_CAP, current + marks * rate);
+}

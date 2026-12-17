@@ -34,13 +34,15 @@ import {
   MAX_CONDENSED,
   RESIN_CAP,
   RESIN_PER_CONDENSED,
+  RESIN_PER_DAY,
+  STORAGE_CAP,
   WEEKLY_RUNS_DEFAULT,
-  resinPlan,
-  savingsCurve,
+  resinOutlook,
 } from "./resin.js";
 import {
   COMPANION_CAP,
   COMPANION_RATE_DEFAULT,
+  companionAt,
   companionPlan,
 } from "./companion.js";
 import {
@@ -71,14 +73,7 @@ const PERIOD_COLORS = [
   [107, 106, 47],
 ];
 
-// Each stretch of the headline bars gets its own hue: what you already
-// have, then one per kind of spending that extends it.
-const SEG_COLORS = {
-  hoard: [63, 107, 134],
-  daily: [168, 104, 31],
-  trounce: [122, 74, 107],
-  companion: [65, 112, 79],
-};
+const COMPANION_COLOR = [65, 112, 79];
 
 // Breathing room either side of the charted range.
 const PAD_DAYS_BEFORE = 1;
@@ -92,9 +87,6 @@ const MAX_HORIZON_DAYS = 150;
 const PAN_STEP_DAYS = 7;
 // Below this span a day is wide enough to be worth its own gridline.
 const DAILY_GRID_MAX_DAYS = 21;
-// How much of a bar row the blocks occupy, as a percentage of its height.
-// Matches the centred height the flat layout has always used.
-const BAR_BAND = 76;
 
 const COOKIE_SERVER = "gscServer";
 const COOKIE_INPUTS = "gscInputs";
@@ -341,23 +333,12 @@ function addSegment(chart, track, spec) {
   const right = spec.to === null ? 100 : chart.pct(spec.to);
   const width = right - left;
   if (width <= 0.05) return null;
-  // `vert` places a block within the row rather than across the middle of
-  // it, measured 0–1 from the floor up: that's what lets a day column show
-  // how full storage is rather than only when the stretch ran.
-  if (spec.vert && spec.vert.to - spec.vert.from <= 0.002) return null;
   const seg = el("i", `tl-seg ${spec.fill}`);
   paint(seg, spec.color);
   seg.style.left = `${left}%`;
-  if (spec.vert) {
-    seg.classList.add("vert");
-    seg.style.top = `${(100 - BAR_BAND) / 2 + BAR_BAND * (1 - spec.vert.to)}%`;
-    seg.style.height = `${BAR_BAND * (spec.vert.to - spec.vert.from)}%`;
-  }
   if (rawLeft < -0.05) seg.classList.add("clip-left");
   if (rawRight > 100.05) seg.classList.add("clip-right");
-  // A hairline of card showing through is what makes a run of day blocks
-  // countable; without it the borders merge into one another.
-  seg.style.width = spec.gap ? `calc(${width}% - 1px)` : `${width}%`;
+  seg.style.width = `${width}%`;
   if (spec.to === null) seg.classList.add("clip-right");
   // Only label it when the words will actually fit.
   if (spec.text && chart.fits(spec.text, width)) {
@@ -366,23 +347,6 @@ function addSegment(chart, track, spec) {
   if (spec.title) seg.title = spec.title;
   track.appendChild(seg);
   return seg;
-}
-
-// Split a span at every local midnight, so a stretch can be drawn as the
-// run of days it actually is rather than as one undifferentiated block.
-function dayChunks(from, to) {
-  const out = [];
-  let cursor = from;
-  for (
-    let edge = addDaysLocal(startOfDay(from), 1);
-    edge < to;
-    edge = addDaysLocal(edge, 1)
-  ) {
-    out.push([cursor, edge]);
-    cursor = edge;
-  }
-  out.push([cursor, to]);
-  return out;
 }
 
 function itemIcon(name) {
@@ -403,125 +367,173 @@ function readoutRow(host, key, value, tone, iconName) {
   host.appendChild(row);
 }
 
-// ---- the bar, as data -------------------------------------------------
+// ---- the stock chart -------------------------------------------------
 
-// The headline bar as plain spans — each stage starting where the last one
-// ended, so it reads as "hoarding gets you this far, spending buys you
-// these extra stretches". Every layout draws this same shape.
-function barSpans(plan, range, now) {
-  const spans = [];
-  let cursor = now;
-  for (const stage of plan.stages) {
-    if (stage.at && stage.at <= cursor) continue;
-    const open = stage.at === null;
-    spans.push({
-      stage,
-      open,
-      from: cursor,
-      to: open ? range.end : stage.at,
-      color: SEG_COLORS[stage.key],
-      title: open
-        ? `At ${fmtNum(stage.spend)} resin a day you spend faster than you regenerate — nothing ever fills up.`
-        : `${stage.label}: full at ${fmtDateTime(stage.at)}.`,
-    });
-    if (open) break;
-    cursor = stage.at;
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function svgEl(tag, attrs) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    node.setAttribute(key, value);
   }
-  return spans;
+  return node;
 }
 
-// One block per calendar day of a span. `dayEnd` is always the real end of
-// the day even when `to` is null, so a layout can size a block against the
-// pile at that moment without caring that the bar runs off the chart.
-function eachDay(span, draw) {
-  const chunks = dayChunks(span.from, span.to);
-  chunks.forEach(([from, until], i) => {
-    const last = span.open && i === chunks.length - 1;
-    draw(from, last ? null : until, until, last);
+function svgPoints(points) {
+  return points.map(([x, y]) => `${x.toFixed(3)},${y.toFixed(3)}`).join(" ");
+}
+
+// The chart row's height, in percent, that the 0–500 scale spans. The gap
+// above full leaves room for the waste band.
+const STOCK_TOP = 14;
+const STOCK_BOTTOM = 97;
+
+function stockY(stock) {
+  return STOCK_BOTTOM - (stock / STORAGE_CAP) * (STOCK_BOTTOM - STOCK_TOP);
+}
+
+// A stock line is straight until it flattens at full or empty, so three
+// points draw it: where the window (or now) starts, the bend, the end.
+function stockPoints(line, chart, range, now) {
+  const from = now > range.start ? now : range.start;
+  const dates = [from];
+  const bend = line.fullAt || line.emptyAt;
+  if (bend && bend > from && bend < range.end) dates.push(bend);
+  dates.push(range.end);
+  return dates.map((date) => [chart.rawPct(date), stockY(line.at(date))]);
+}
+
+// Labels sit beside a point, flipping to its left near the right edge so
+// they stay inside the card.
+function placeLabel(node, xPct) {
+  if (xPct > 78) {
+    node.style.right = `${100 - xPct}%`;
+    node.classList.add("flip");
+  } else {
+    node.style.left = `${xPct}%`;
+  }
+}
+
+// Resin held — the bar plus Condensed — as a line over time. The filled
+// line is your plan, the dashed one is holding back every point, and the
+// red band is regen thrown away between filling up and the goal.
+function renderStock(chart, track, state) {
+  const { range, now, goal, outlook } = state;
+  const { plan, hoard } = outlook;
+
+  if (now >= range.end) {
+    const note = el("span", "tl-empty");
+    note.textContent = "This window is in the past — scroll forward.";
+    track.appendChild(note);
+    return;
+  }
+
+  const svg = svgEl("svg", {
+    class: "stock-svg",
+    viewBox: "0 0 100 100",
+    preserveAspectRatio: "none",
+    "aria-hidden": "true",
   });
+  const flat = { "vector-effect": "non-scaling-stroke" };
+
+  for (const [level, text] of [
+    [STORAGE_CAP, `${STORAGE_CAP} full`],
+    [RESIN_CAP, `${RESIN_CAP} bar`],
+  ]) {
+    const y = stockY(level);
+    svg.append(
+      svgEl("line", { class: "stock-ref", x1: 0, x2: 100, y1: y, y2: y, ...flat }),
+    );
+    const tag = el("span", "stock-ref-label");
+    tag.textContent = text;
+    tag.style.top = `${y}%`;
+    track.appendChild(tag);
+  }
+
+  const clampPct = (n) => Math.min(100, Math.max(0, n));
+  if (plan.fullAt && plan.fullAt < goal.date) {
+    const x1 = clampPct(chart.rawPct(plan.fullAt));
+    const x2 = clampPct(chart.rawPct(goal.date));
+    if (x2 > x1) {
+      svg.append(
+        svgEl("rect", {
+          class: "stock-waste",
+          x: x1,
+          width: x2 - x1,
+          y: 0,
+          height: stockY(STORAGE_CAP),
+        }),
+      );
+      const text = `${fmtNum(plan.wasted)} wasted`;
+      if (chart.fits(text, x2 - x1)) {
+        const tag = el("span", "stock-waste-label");
+        tag.textContent = text;
+        tag.style.left = `${x1}%`;
+        tag.style.width = `${x2 - x1}%`;
+        track.appendChild(tag);
+      }
+    }
+  }
+
+  if (hoard.rate !== plan.rate) {
+    svg.append(
+      svgEl("polyline", {
+        class: "stock-hoard",
+        points: svgPoints(stockPoints(hoard, chart, range, now)),
+        ...flat,
+      }),
+    );
+  }
+
+  const points = stockPoints(plan, chart, range, now);
+  const [firstX] = points[0];
+  const [lastX] = points[points.length - 1];
+  svg.append(
+    svgEl("polygon", {
+      class: "stock-area",
+      points: svgPoints([...points, [lastX, STOCK_BOTTOM], [firstX, STOCK_BOTTOM]]),
+    }),
+    svgEl("polyline", { class: "stock-line", points: svgPoints(points), ...flat }),
+  );
+  track.appendChild(svg);
+
+  for (const craft of outlook.crafts) {
+    if (craft.at < range.start || craft.at > range.end) continue;
+    const dot = el("i", "stock-dot craft");
+    dot.style.left = `${chart.pct(craft.at)}%`;
+    dot.style.top = `${stockY(craft.level)}%`;
+    dot.title = `Condensed #${craft.n} craftable — ${fmtDateTime(craft.at)}.`;
+    track.appendChild(dot);
+  }
+
+  if (goal.date >= range.start && goal.date <= range.end) {
+    const x = chart.pct(goal.date);
+    const y = stockY(plan.atGoal);
+    const dot = el("i", "stock-dot goal");
+    dot.style.left = `${x}%`;
+    dot.style.top = `${y}%`;
+    track.appendChild(dot);
+    const tag = el("span", "stock-goal-label");
+    tag.textContent = `${fmtNum(plan.atGoal)} at goal`;
+    tag.style.top = `${y}%`;
+    placeLabel(tag, x);
+    track.appendChild(tag);
+  }
+
+  const sr = el("span", "sr-only");
+  sr.textContent = `Resin held: ${fmtNum(outlook.start)} now, ${fmtNum(plan.atGoal)} at ${goal.name}${
+    plan.wasted ? `, with ${fmtNum(plan.wasted)} wasted before then` : ""
+  }.`;
+  track.appendChild(sr);
 }
 
 // ---- charts ----------------------------------------------------------
 
 function renderResinChart(state) {
-  const { range, events, now, plan, goal } = state;
+  const { range, events, now, goal } = state;
   const chart = buildTimeline(resinTl, range, events, now);
 
-  const track = chart.addRow("Resin", "tl-bar");
-  if (plan.headroom <= 0) {
-    const note = el("span", "tl-empty");
-    note.textContent =
-      "Already full — every point of regen from here is wasted.";
-    track.appendChild(note);
-  } else {
-    const spans = barSpans(plan, range, now);
-    const savings = savingsCurve(plan, state.current, now);
-    const drawn = [];
-
-    for (const span of spans) {
-      eachDay(span, (from, to, dayEnd, last) => {
-        const shared = {
-          from,
-          to,
-          color: span.color,
-          title: span.title,
-          gap: !last,
-        };
-        // How full storage is by the end of this day — the running total,
-        // as a fraction of everything you can still bank. One column per
-        // day, filling from the floor as the pile grows.
-        const filled = savings ? savings.at(dayEnd) : 0;
-
-        const pile = addSegment(chart, track, {
-          ...shared,
-          fill: "solid",
-          vert: { from: 0, to: filled },
-          title: `${span.title} ${savings ? savings.say(dayEnd) : ""}`,
-        });
-        const room = addSegment(chart, track, {
-          ...shared,
-          fill: "soft",
-          vert: { from: filled, to: 1 },
-        });
-        if (pile) drawn.push(pile);
-        if (room) drawn.push(room);
-      });
-    }
-    // An empty row zoomed in reads as a broken chart, so say which side of
-    // the window the bar is on instead.
-    if (!drawn.length) {
-      const note = el("span", "tl-empty");
-      note.textContent =
-        now >= range.end
-          ? "The bar hasn't started yet at this point — scroll forward."
-          : "Everything is full before this window — scroll back.";
-      track.appendChild(note);
-    }
-
-    // Where each Condensed becomes craftable — the only thing in here you
-    // can act on before the bar itself runs out.
-    if (savings) {
-      savings.condensed.forEach((mark, i) => {
-        if (mark.at < range.start || mark.at > range.end) return;
-        const tick = el("i", "tl-cmark");
-        tick.style.left = `${chart.pct(mark.at)}%`;
-        tick.title = `Condensed #${mark.n} craftable — ${fmtDateTime(mark.at)}.`;
-        // Zoomed out these land a day or so apart, so the word only goes
-        // on when there's room before the next one. The line still marks
-        // the moment either way, and the key says what it means.
-        const next = savings.condensed[i + 1];
-        const room = (next ? chart.pct(next.at) : 100) - chart.pct(mark.at);
-        // Crafts land about a day apart, so "just fits" still reads as one
-        // smear of text — ask for half as much again before writing it.
-        if (chart.fits("craft", room / 1.5)) {
-          const tag = el("span");
-          tag.textContent = "craft";
-          tick.appendChild(tag);
-        }
-        track.appendChild(tick);
-      });
-    }
-  }
+  renderStock(chart, chart.addRow("Resin held", "tl-stock"), state);
 
   // Worked out over the whole fitted span, not the visible window, so
   // zooming in never changes what the readout says you'll have banked.
@@ -648,89 +660,114 @@ function renderResinChart(state) {
 
   layoutMarks(chart.marksTrack);
   renderResinReadout(state, groups, totalKeep);
+  return totalKeep;
 }
 
 function renderResinReadout(state, groups, totalKeep) {
-  const { plan, goal, now } = state;
+  const { outlook, goal, now } = state;
+  const { plan, hoard } = outlook;
   resinReadout.innerHTML = "";
   resinLegend.innerHTML = "";
 
-  if (plan.headroom <= 0) {
+  const when = (date) =>
+    date <= now ? "already" : `${fmtDateTime(date)} · in ${formatGap(date - now)}`;
+  const transient = totalKeep * TRANSIENT_RESIN;
+
+  readoutRow(
+    resinReadout,
+    "Holding now (bar + Condensed)",
+    `${fmtNum(outlook.start)} of ${STORAGE_CAP}`,
+  );
+  readoutRow(
+    resinReadout,
+    "Your spend",
+    `${fmtNum(outlook.spend)}/day against ${RESIN_PER_DAY} regen`,
+  );
+  if (plan.fullAt) {
+    readoutRow(resinReadout, "Full on your plan", when(plan.fullAt));
+  } else if (plan.emptyAt && plan.emptyAt <= now) {
     readoutRow(
       resinReadout,
-      "Storage",
-      "already full — spend something",
+      "On your plan",
+      "nothing builds up — you spend it as it regenerates",
       "bad",
     );
+  } else if (plan.emptyAt) {
+    readoutRow(resinReadout, "Runs dry on your plan", when(plan.emptyAt), "bad");
   } else {
-    for (const stage of plan.stages) {
-      // The trounce stage is only meaningful when it actually costs
-      // something; without runs it just repeats the line above it.
-      if (stage.key === "trounce" && stage.spend === plan.stages[1].spend) {
-        continue;
-      }
-      const key =
-        stage.key === "hoard"
-          ? "Full if you hoard"
-          : stage.key === "daily"
-            ? `Full at ${stage.label}`
-            : `Full with ${stage.label} too`;
-      readoutRow(
-        resinReadout,
-        key,
-        stage.at === null
-          ? "never — you outspend regen"
-          : `${fmtDateTime(stage.at)} · in ${formatGap(stage.at - now)}`,
-      );
-    }
+    readoutRow(resinReadout, "On your plan", "holding steady");
+  }
+  if (hoard.fullAt && hoard.fullAt > now && hoard.rate !== plan.rate) {
+    readoutRow(resinReadout, "Full if you hoard everything", when(hoard.fullAt));
+  }
 
-    // The first Condensed craft is the only deadline you can act on right
-    // now, and it lands long before the bar itself fills up.
-    const realistic = plan.stages[plan.stages.length - 1];
-    const slots = plan.slots;
-    if (slots > 0 && realistic.rate > 0) {
-      const first = addMs(
-        now,
-        ((RESIN_CAP - state.current) / realistic.rate) * DAY_MS,
-      );
-      const every = (RESIN_PER_CONDENSED / realistic.rate) * 1440;
-      readoutRow(
-        resinReadout,
-        `Craft Condensed #1 by (then every ${formatElapsed(every)}, ${slots} in all)`,
-        fmtDateTime(first),
-        undefined,
-        "condensed-resin",
-      );
-    }
+  // The first Condensed craft is the deadline you can act on soonest.
+  const crafts = outlook.crafts;
+  if (crafts.length) {
+    const every =
+      crafts.length > 1
+        ? `, then every ${formatElapsed((RESIN_PER_CONDENSED / plan.rate) * 1440)}, ${crafts.length} in all`
+        : "";
+    readoutRow(
+      resinReadout,
+      `Craft Condensed #1 by${every}`,
+      when(crafts[0].at),
+      undefined,
+      "condensed-resin",
+    );
   }
 
   readoutRow(
     resinReadout,
     `Transient Resin banked by ${goal.name}`,
     totalKeep
-      ? `+${fmtNum(totalKeep * TRANSIENT_RESIN)} · ${totalKeep} ${totalKeep === 1 ? "copy" : "copies"}`
+      ? `+${fmtNum(transient)} · ${totalKeep} ${totalKeep === 1 ? "copy" : "copies"}`
       : "nothing survives that long",
     totalKeep ? "good" : undefined,
     "transient-resin",
   );
+  readoutRow(
+    resinReadout,
+    `Ready to spend at ${goal.name}`,
+    `${fmtNum(plan.atGoal + transient)}${transient ? ` (${fmtNum(plan.atGoal)} held + ${fmtNum(transient)} Transient)` : ""}`,
+    "good",
+  );
+  readoutRow(
+    resinReadout,
+    `Regen wasted before ${goal.name}`,
+    plan.wasted
+      ? `${fmtNum(plan.wasted)} — spend ${fmtNum(Math.ceil(outlook.spendToAvoidWaste))}/day to waste none`
+      : "none",
+    plan.wasted ? "bad" : "good",
+  );
 
-  // Whether the ceiling lands before or after the thing you're hoarding
-  // for is the entire point of the chart, so say it in words.
-  const realistic = plan.stages[plan.stages.length - 1];
-  if (plan.headroom <= 0) {
-    resinVerdict.textContent = `You're already full, ${formatGap(goal.date - now)} before ${goal.name}. Every minute of regen until then is thrown away — go spend.`;
-  } else if (realistic.at === null) {
-    resinVerdict.textContent = `At ${fmtNum(realistic.spend)} resin a day you spend faster than you regenerate, so nothing ever fills up. You'll arrive at ${goal.name} with room to spare, but you won't have banked much.`;
-  } else if (realistic.at < goal.date) {
-    resinVerdict.textContent = `You max out ${formatGap(goal.date - realistic.at)} before ${goal.name} on ${fmtDate(goal.date)} — that's how long you'd be wasting regen. Spend more, or find something to dump it into.`;
+  // Whether you fill up before the goal is the point of the chart, so
+  // say it in words — with the number that fixes it.
+  const total = fmtNum(plan.atGoal + transient);
+  if (plan.wasted) {
+    const full =
+      plan.fullAt <= now
+        ? "You're already full"
+        : `You'll be full on ${fmtDateTime(plan.fullAt)}`;
+    resinVerdict.textContent = `${full}, ${formatGap(goal.date - (plan.fullAt <= now ? now : plan.fullAt))} before ${goal.name}, and throw away about ${fmtNum(plan.wasted)} resin by then. Spend about ${fmtNum(Math.ceil(outlook.extraSpend))} more a day and you'll arrive exactly full, with ${fmtNum(STORAGE_CAP + transient)} to spend.`;
+  } else if (plan.rate < 0) {
+    const shrink =
+      plan.emptyAt <= now
+        ? "nothing builds up"
+        : plan.emptyAt < goal.date
+          ? `your stock runs dry on ${fmtDate(plan.emptyAt)}`
+          : "your stock shrinks";
+    resinVerdict.textContent = `You spend ${fmtNum(outlook.spend)} a day against ${RESIN_PER_DAY} regen, so ${shrink}. You'll reach ${goal.name} on ${fmtDate(goal.date)} with ${total} to spend.`;
   } else {
-    resinVerdict.textContent = `You reach ${goal.name} on ${fmtDate(goal.date)} with ${formatGap(realistic.at - goal.date)} of headroom still to go. Nothing wasted.`;
+    resinVerdict.textContent = `You reach ${goal.name} on ${fmtDate(goal.date)} with ${total} to spend and nothing wasted${
+      plan.atGoal < STORAGE_CAP ? ` — there's room to hoard ${fmtNum(STORAGE_CAP - plan.atGoal)} more` : ""
+    }.`;
   }
 
-  renderResinLegend(groups, goal, now, plan, state.server);
+  renderResinLegend(groups, goal, now, state.server);
 }
 
-function renderResinLegend(groups, goal, now, plan, server) {
+function renderResinLegend(groups, goal, now, server) {
   for (const { source, ops } of groups) {
     const keepCount = ops.filter((op) => op.keep).length;
     const entry = el("div", "leg-src");
@@ -783,29 +820,22 @@ function renderResinLegend(groups, goal, now, plan, server) {
   note.textContent = `Transient Resin is stored as an item, so it doesn't count against your 200 cap — each copy banks +60 on top of the bar. Colour marks which week a copy comes from, so a change of colour in a lane is where one copy hands over to the next. Faded copies can't reach ${goal.name}.`;
   resinLegend.appendChild(note);
 
-  // Nothing is written on the bars, so the key is what tells you which
-  // colour is which — and it carries the numbers those stretches came
-  // from rather than describing them in the abstract. Hue says which
-  // assumption bought the day; fill says how much of it you've banked.
-  const [, daily, trounce] = plan.stages;
+  // The key says what each mark on the chart is.
   const keys = el("div", "leg-keys");
-  const swatches = [
-    ["solid", SEG_COLORS.hoard, "Filling up on regen alone"],
-    ["solid", SEG_COLORS.daily, `Extra days your ${daily.label} spend buys`],
-  ];
-  if (trounce.spend !== daily.spend) {
-    swatches.push([
-      "solid",
-      SEG_COLORS.trounce,
-      `Extra days ${trounce.label} runs buy`,
-    ]);
+  for (const [cls, label] of [
+    ["stock", "Resin held on your plan"],
+    ["stock-hoard", "If you hoard everything"],
+    ["stock-waste", "Regen thrown away before your goal"],
+    ["dot", "Condensed craftable"],
+  ]) {
+    const item = el("span");
+    item.append(el("i", `leg-swatch ${cls}`), document.createTextNode(label));
+    keys.appendChild(item);
   }
-  swatches.push(
-    ["soft", SEG_COLORS.hoard, "The room still left above it"],
+  for (const [cls, color, label] of [
     ["solid", PERIOD_COLORS[0], "Transient copy: still claimable"],
     ["hollow", PERIOD_COLORS[0], "…then yours until it expires"],
-  );
-  for (const [cls, color, label] of swatches) {
+  ]) {
     const item = el("span");
     const swatch = el("i", `leg-swatch ${cls}`);
     paint(swatch, color);
@@ -813,7 +843,6 @@ function renderResinLegend(groups, goal, now, plan, server) {
     keys.appendChild(item);
   }
   for (const [cls, label] of [
-    ["line condensed", "Condensed craftable"],
     ["line goal", "Your goal"],
     ["line", "Banner"],
     ["line stygian", "Stygian Onslaught"],
@@ -845,7 +874,7 @@ function renderCompanionChart(state) {
       from: now,
       to: companion.at > range.end ? null : companion.at,
       fill: "solid",
-      color: SEG_COLORS.companion,
+      color: COMPANION_COLOR,
       title: `Caps at ${COMPANION_CAP} on ${fmtDateTime(companion.at)}.`,
     });
     if (seg) {
@@ -1162,15 +1191,18 @@ function calculateGems() {
   // min="0" on the input is advisory; a typed minus sign still reaches us.
   if (counts.some((n) => !Number.isFinite(n) || n < 0)) {
     fail(gemError, "Gem and Dust counts must be 0 or more.");
+    summary.gems = null;
+    renderSummary();
     return;
   }
 
-  renderGems(
-    gemPlan(pools.target, pools.off, dust, {
-      trial: inputGemTrial.checked,
-      quest: inputGemQuest.checked,
-    }),
-  );
+  const plan = gemPlan(pools.target, pools.off, dust, {
+    trial: inputGemTrial.checked,
+    quest: inputGemQuest.checked,
+  });
+  renderGems(plan);
+  summary.gems = plan;
+  renderSummary();
 }
 
 // ---- main ------------------------------------------------------------
@@ -1229,11 +1261,17 @@ function calculate() {
   // Each calculator stands alone: a bad value in one clears that one and
   // leaves the other drawing, since its error sits on a tab you may not
   // be looking at.
-  const plan = bad ? null : resinPlan(current, condensed, daily, runs, now);
+  const goal = updateGoal(server, now);
+  const outlook = bad
+    ? null
+    : resinOutlook(
+        { current, condensed, daily, trounceRuns: runs },
+        now,
+        goal.date,
+      );
   const companion = companionBad
     ? null
     : companionPlan(companionCurrent, companionRate, now);
-  const goal = updateGoal(server, now);
 
   // The range has to cover every marker line at least once, plus whatever
   // the bars need — but a bar that fills at a crawl would otherwise stretch
@@ -1245,8 +1283,8 @@ function calculate() {
   for (const occ of nextOccurrences(server, now)) {
     if (occ.date > end) end = occ.date;
   }
-  for (const stage of plan ? plan.stages : []) {
-    if (stage.at && stage.at > end) end = stage.at;
+  for (const at of outlook ? [outlook.plan.fullAt, outlook.plan.emptyAt] : []) {
+    if (at && at > end) end = at;
   }
   if (companion && companion.at && companion.at > end) end = companion.at;
   const ceiling = addDaysLocal(now, MAX_HORIZON_DAYS);
@@ -1282,14 +1320,29 @@ function calculate() {
     range,
     dataEnd: fit.end,
     events,
-    plan,
+    outlook,
     companion,
     goal,
   };
-  if (plan) renderResinChart(state);
+  let transient = null;
+  if (outlook) transient = renderResinChart(state);
   else clearOutputs(resinTl, resinReadout, resinVerdict, resinLegend);
   if (companion) renderCompanionChart(state);
   else clearOutputs(companionTl, companionReadout, companionVerdict);
+
+  summary.goal = goal;
+  summary.now = now;
+  summary.resin = outlook && {
+    held: outlook.plan.atGoal,
+    transient: transient * TRANSIENT_RESIN,
+    wasted: outlook.plan.wasted,
+    extraSpend: outlook.extraSpend,
+  };
+  summary.companion = companion && {
+    atGoal: companionAt(companionCurrent, companionRate, now, goal.date),
+    fullAt: companion.already ? now : companion.at,
+  };
+  renderSummary();
 }
 
 // A stale chart beside an error would read as the answer for the bad
@@ -1368,6 +1421,100 @@ function updateGoal(server, now) {
 
 function capitalize(text) {
   return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+// ---- summary ---------------------------------------------------------
+
+// The answer from each calculator, side by side above the tabs, so where
+// you'll stand at the goal shows whichever tab is open. Each calculator
+// fills in its part; a tile opens the tab it summarises.
+const summaryHost = document.getElementById("summary");
+const summary = {
+  goal: null,
+  now: null,
+  resin: null,
+  companion: null,
+  gems: null,
+};
+
+function summaryTile(tab, label, value, note, tone) {
+  const tile = el(tab ? "button" : "div", tone ? `sum-tile ${tone}` : "sum-tile");
+  if (tab) {
+    tile.type = "button";
+    tile.addEventListener("click", () => {
+      showTab(tab);
+      saveInputs();
+    });
+  }
+  const k = el("span", "sum-label");
+  k.textContent = label;
+  const v = el("span", "sum-value");
+  v.textContent = value;
+  const n = el("span", "sum-note");
+  n.textContent = note;
+  tile.append(k, v, n);
+  summaryHost.appendChild(tile);
+}
+
+function renderSummary() {
+  const { goal, now, resin, companion, gems } = summary;
+  if (!goal) return;
+  summaryHost.innerHTML = "";
+
+  summaryTile(
+    null,
+    "Saving for",
+    capitalize(goal.name),
+    `${fmtDate(goal.date)} · in ${formatGap(goal.date - now)}`,
+  );
+
+  if (resin) {
+    summaryTile(
+      "tab-resin",
+      "Resin to spend",
+      fmtNum(resin.held + resin.transient),
+      resin.wasted
+        ? `${fmtNum(resin.wasted)} wasted first — spend ${fmtNum(Math.ceil(resin.extraSpend))}/day more`
+        : "nothing wasted",
+      resin.wasted ? "bad" : "good",
+    );
+  } else {
+    summaryTile("tab-resin", "Resin to spend", "—", "check your inputs", "bad");
+  }
+
+  if (companion) {
+    const full = companion.atGoal >= COMPANION_CAP;
+    const early = full && companion.fullAt < goal.date;
+    summaryTile(
+      "tab-companion",
+      "Companionship EXP",
+      `${fmtNum(companion.atGoal)} / ${COMPANION_CAP}`,
+      early
+        ? `full ${formatGap(goal.date - companion.fullAt)} early — overflowing`
+        : full
+          ? "full"
+          : `${fmtNum(COMPANION_CAP - companion.atGoal)} short`,
+      early ? "bad" : full ? "good" : undefined,
+    );
+  } else {
+    summaryTile("tab-companion", "Companionship EXP", "—", "check your inputs", "bad");
+  }
+
+  if (gems) {
+    summaryTile(
+      "tab-gems",
+      "Ascension gems",
+      gems.complete ? "Ready" : `${fmtNum(gems.farmDeficit)} Slivers short`,
+      gems.complete
+        ? gems.dustShort
+          ? `buy ${fmtNum(gems.dustShort)} Dust of Azoth to convert`
+          : "nothing to farm"
+        : `~${fmtNum(gems.bossRuns)} boss runs`,
+      gems.complete ? "good" : "bad",
+    );
+  } else {
+    summaryTile("tab-gems", "Ascension gems", "—", "check your inputs", "bad");
+  }
 }
 
 try {
