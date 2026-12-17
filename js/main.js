@@ -21,6 +21,7 @@ import {
   startOfDay,
 } from "./time.js";
 import {
+  GOAL_DATE_MAX_DAYS,
   bannerGoalKey,
   eventOccurrences,
   nextBanner,
@@ -1299,8 +1300,6 @@ function clearOutputs(...nodes) {
 
 // ---- goal ------------------------------------------------------------
 
-const GOAL_DATE_MAX_DAYS = 365;
-
 function localYmd(date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
@@ -1339,24 +1338,30 @@ function fmtDayOfBanner(banner) {
   return `${banner.name} · ${fmtDate(banner.date)}`;
 }
 
-// Reads the picker, resolves it to a moment, and says so when the choice
-// couldn't be used as it stands.
+function goalHintText(goal, custom) {
+  if (goal.fallback === "past") {
+    return custom
+      ? "That date has already passed, so this is measured against the next banner."
+      : "That banner has already started, so this is measured against the next one.";
+  }
+  if (goal.fallback === "too-far") {
+    return "That date is more than a year away, so this is measured against the next banner.";
+  }
+  if (goal.fallback === "no-date") {
+    return "Pick a date — until then this is measured against the next banner.";
+  }
+  return goal.custom
+    ? `Measured to the daily reset on ${fmtDateTime(goal.date)}.`
+    : "";
+}
+
 function updateGoal(server, now) {
   syncGoalOptions(server, now);
   const custom = selectGoal.value === "date";
   goalDateField.hidden = !custom;
   const choice = custom ? `date:${inputGoalDate.value}` : selectGoal.value;
   const goal = resolveGoal(choice, server, now);
-  goalHint.textContent =
-    goal.fallback === "past"
-      ? custom
-        ? "That date has already passed, so this is measured against the next banner."
-        : "That banner has already started, so this is measured against the next one."
-      : goal.fallback === "no-date"
-        ? "Pick a date — until then this is measured against the next banner."
-        : goal.custom
-          ? `Measured to the daily reset on ${fmtDateTime(goal.date)}.`
-          : "";
+  goalHint.textContent = goalHintText(goal, custom);
   goalHint.hidden = !goalHint.textContent;
   return goal;
 }

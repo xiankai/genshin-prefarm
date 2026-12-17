@@ -63,3 +63,12 @@ test("a past or missing custom date falls back to the next banner", () => {
   assert.equal(resolveGoal("date:", "asia", now).fallback, "no-date");
   assert.equal(resolveGoal("date:2027-13-45", "asia", now).fallback, "no-date");
 });
+
+test("a custom date over a year away falls back to the next banner", () => {
+  assert.equal(resolveGoal("date:2027-12-15", "asia", now).custom, true);
+  for (const ymd of ["2028-01-01", "9999-12-31"]) {
+    const goal = resolveGoal(`date:${ymd}`, "asia", now);
+    assert.equal(goal.fallback, "too-far");
+    assert.equal(iso(goal.date), "2026-12-16T03:00:00.000Z");
+  }
+});

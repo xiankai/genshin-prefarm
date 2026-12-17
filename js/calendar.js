@@ -79,6 +79,7 @@ export function nextBanner(server, now) {
 
 // How many banners ahead you can pick: three versions' worth.
 export const GOAL_BANNER_COUNT = 6;
+export const GOAL_DATE_MAX_DAYS = 365;
 
 export function upcomingBanners(server, now, count = GOAL_BANNER_COUNT) {
   const versions = Math.ceil(count / EVENTS.banner.occurrences.length) + 1;
@@ -96,12 +97,16 @@ export function bannerGoalKey(banner) {
   return `banner:${banner.cycle}:${banner.name}`;
 }
 
+function isCalendarDate(ymd) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(ymd) && addDays(ymd, 0) === ymd;
+}
+
 // What you're saving for, from the saved choice:
 //   "next"              the next banner, whichever that is
 //   "banner:<cycle>:<name>"  one particular banner
 //   "date:YYYY-MM-DD"   a date of your own, from that day's reset
-// A choice that has passed or can't be read falls back to the next banner,
-// with `fallback` saying why.
+// A choice that has passed, is too far off or can't be read falls back to
+// the next banner, with `fallback` saying why.
 export function resolveGoal(choice, server, now) {
   const next = () => {
     const banner = nextBanner(server, now);
@@ -111,13 +116,11 @@ export function resolveGoal(choice, server, now) {
 
   if (choice.startsWith("date:")) {
     const ymd = choice.slice(5);
-    // Date maths rolls a 13th month or a 45th day over into a real date,
-    // so a typed date only counts if it comes back out unchanged.
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd) || addDays(ymd, 0) !== ymd) {
-      return { ...next(), fallback: "no-date" };
-    }
+    if (!isCalendarDate(ymd)) return { ...next(), fallback: "no-date" };
     const date = resetOn(ymd, server);
     if (date <= now) return { ...next(), fallback: "past" };
+    const latest = addMs(now, (GOAL_DATE_MAX_DAYS + 1) * DAY_MS);
+    if (date > latest) return { ...next(), fallback: "too-far" };
     return { choice, name: "your goal date", date, custom: true };
   }
 
