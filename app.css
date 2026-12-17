@@ -203,9 +203,6 @@ input[type="checkbox"] {
   color: var(--muted);
 }
 
-/* One calculator at a time. The strip is the timeline's zoom control a
-   size up — same segmented shape, same selected-state colours — so the
-   page only teaches the idea once. */
 /* Where you'll stand at the goal, one tile per calculator. */
 .summary {
   display: grid;
