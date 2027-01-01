@@ -9,7 +9,7 @@ concurrency:
 
 jobs:
   tests:
-    runs-on: ubuntu-latest
+    runs-on: quick
     container:
       image: node:26-trixie
     timeout-minutes: 10
